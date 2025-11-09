@@ -1,5 +1,5 @@
 {
-  "name": "x402-client-example",
+  "name": "x402-client",
   "version": "1.0.0",
   "type": "module",
   "scripts": {
