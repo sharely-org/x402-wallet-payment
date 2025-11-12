@@ -15,9 +15,19 @@ const baseApiClient = axios.create({
 
 // This will be dynamically set based on wallet connection
 let apiClient: AxiosInstance = baseApiClient;
+let currentWalletAddress: string | null = null;
 
 // Update the API client with a wallet
 export function updateApiClient(walletClient: WalletClient | null) {
+  const newAddress = walletClient?.account?.address || null;
+
+  // Only update if the address actually changed
+  if (currentWalletAddress === newAddress) {
+    return;
+  }
+
+  currentWalletAddress = newAddress;
+
   if (walletClient && walletClient.account) {
     // Create axios instance with x402 payment interceptor
     apiClient = withPaymentInterceptor(baseApiClient, walletClient as any);
@@ -52,18 +62,11 @@ export const api = {
     return response.data;
   },
 
-  // Paid endpoints
-  purchase24HourSession: async () => {
-    console.log("🔐 Purchasing 24-hour session access...");
-    const response = await apiClient.post("/api/pay/session");
-    console.log("✅ 24-hour session created:", response.data);
-    return response.data;
-  },
-
-  purchaseOneTimeAccess: async () => {
-    console.log("⚡ Purchasing one-time access...");
-    const response = await apiClient.post("/api/pay/onetime");
-    console.log("✅ One-time access granted:", response.data);
+  // Paid endpoints - Generic purchase function
+  purchase: async (endpoint: string) => {
+    console.log(`💳 Purchasing from ${endpoint}...`);
+    const response = await apiClient.post(endpoint);
+    console.log("✅ Purchase successful:", response.data);
     return response.data;
   },
 };
@@ -74,6 +77,8 @@ export interface PaymentOption {
   endpoint: string;
   price: string;
   description: string;
+  buttonText?: string;
+  loadingKey?: string;
 }
 
 export interface Session {

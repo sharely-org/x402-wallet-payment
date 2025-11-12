@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { createWalletClient, custom, type WalletClient } from 'viem';
 import { baseSepolia } from 'viem/chains';
 import type { Hex } from 'viem';
@@ -22,38 +22,47 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [isConnecting, setIsConnecting] = useState(false);
 
-  // Check if wallet is already connected on mount
-  useEffect(() => {
-    checkConnection();
-  }, []);
+  // Use ref to track manual disconnect state to avoid closure issues
+  // Initialize from localStorage to persist across page refreshes
+  const manuallyDisconnectedRef = useRef(
+    localStorage.getItem('walletManuallyDisconnected') === 'true'
+  );
 
-  const checkConnection = async () => {
-    if (typeof window.ethereum !== 'undefined') {
-      try {
-        const accounts = await window.ethereum.request({ 
-          method: 'eth_accounts' 
-        }) as string[];
-        
-        if (accounts.length > 0) {
-          const client = createWalletClient({
-            account: accounts[0] as Hex,
-            chain: baseSepolia,
-            transport: custom(window.ethereum)
-          });
-          
-          setWalletClient(client);
-          setAddress(accounts[0] as Hex);
-          setIsConnected(true);
+  // Check if wallet is already connected on mount (only once)
+  useEffect(() => {
+    const checkConnection = async () => {
+      if (typeof window.ethereum !== 'undefined' && !manuallyDisconnectedRef.current) {
+        try {
+          const accounts = await window.ethereum.request({
+            method: 'eth_accounts'
+          }) as string[];
+
+          if (accounts.length > 0) {
+            console.log('🔍 Found existing wallet connection:', accounts[0]);
+            const client = createWalletClient({
+              account: accounts[0] as Hex,
+              chain: baseSepolia,
+              transport: custom(window.ethereum)
+            });
+
+            setWalletClient(client);
+            setAddress(accounts[0] as Hex);
+            setIsConnected(true);
+          }
+        } catch (err) {
+          console.error('Failed to check wallet connection:', err);
         }
-      } catch (err) {
-        console.error('Failed to check wallet connection:', err);
       }
-    }
-  };
+    };
+
+    checkConnection();
+  }, []); // Empty dependency array - only run once on mount
 
   const connectWallet = useCallback(async () => {
     setError(null);
     setIsConnecting(true);
+    manuallyDisconnectedRef.current = false; // Reset manual disconnect flag
+    localStorage.removeItem('walletManuallyDisconnected'); // Clear from localStorage
 
     try {
       if (typeof window.ethereum === 'undefined') {
@@ -124,48 +133,85 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const disconnectWallet = useCallback(() => {
+    console.log('🔌 Manually disconnecting wallet');
+    manuallyDisconnectedRef.current = true;
+    localStorage.setItem('walletManuallyDisconnected', 'true'); // Persist to localStorage
     setWalletClient(null);
     setAddress(null);
     setIsConnected(false);
     setError(null);
   }, []);
 
-  // Listen for account changes
+  // Listen for account and chain changes
   useEffect(() => {
-    if (window.ethereum && typeof window.ethereum !== 'undefined') {
-      const handleAccountsChanged = async (accounts: string[]) => {
-        if (accounts.length === 0) {
-          disconnectWallet();
-        } else if (accounts[0] !== address) {
-          // Re-connect with new account
+    if (!window.ethereum || typeof window.ethereum === 'undefined') {
+      return;
+    }
+
+    console.log('🔧 Setting up wallet event listeners');
+
+    const handleAccountsChanged = (accounts: string[]) => {
+      console.log('👛 Accounts changed event fired:', accounts);
+
+      // Check if user manually disconnected - if so, ignore this event
+      if (manuallyDisconnectedRef.current) {
+        console.log('👛 Ignoring account change - user manually disconnected');
+        return;
+      }
+
+      if (accounts.length === 0) {
+        // User disconnected wallet from extension
+        console.log('👛 Wallet disconnected from extension');
+        setWalletClient(null);
+        setAddress(null);
+        setIsConnected(false);
+      } else {
+        // Only update if address actually changed
+        const newAddress = accounts[0] as Hex;
+        setAddress(prevAddress => {
+          if (prevAddress === newAddress) {
+            console.log('👛 Address unchanged, skipping wallet client update');
+            return prevAddress;
+          }
+
+          console.log('👛 Address changed, creating new wallet client');
           const client = createWalletClient({
-            account: accounts[0] as Hex,
+            account: newAddress,
             chain: baseSepolia,
             transport: custom(window.ethereum as any)
           });
-          
+
           setWalletClient(client);
-          setAddress(accounts[0] as Hex);
           setIsConnected(true);
-        }
-      };
+          return newAddress;
+        });
+      }
+    };
 
-      const handleChainChanged = () => {
-        
-        window.location.reload();
-      };
+    const handleChainChanged = (chainId: string) => {
+      console.log('⛓️ Chain changed event fired! ChainId:', chainId);
+      const baseSepoliaChainIdHex = '0x14a34';
+      if (chainId === baseSepoliaChainIdHex) {
+        console.log('✅ Correct network (Base Sepolia)');
+      } else {
+        console.warn('⚠️ Wrong network! Please switch to Base Sepolia');
+      }
+      // Note: We don't reload or update state here to prevent infinite loops
+    };
 
-      window.ethereum.on('accountsChanged', handleAccountsChanged);
-      window.ethereum.on('chainChanged', handleChainChanged);
+    window.ethereum.on('accountsChanged', handleAccountsChanged);
+    window.ethereum.on('chainChanged', handleChainChanged);
 
-      return () => {
-        window.ethereum?.removeListener('accountsChanged', handleAccountsChanged);
-        window.ethereum?.removeListener('chainChanged', handleChainChanged);
-      };
-    }
-  }, [address, disconnectWallet]);
+    return () => {
+      console.log('🧹 Cleaning up wallet event listeners');
+      if (window.ethereum) {
+        window.ethereum.removeListener('accountsChanged', handleAccountsChanged);
+        window.ethereum.removeListener('chainChanged', handleChainChanged);
+      }
+    };
+  }, []);
 
-  const value: WalletContextType = {
+  const value: WalletContextType = useMemo(() => ({
     isConnected,
     address,
     walletClient,
@@ -173,7 +219,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     isConnecting,
     connectWallet,
     disconnectWallet,
-  };
+  }), [isConnected, address, walletClient, error, isConnecting, connectWallet, disconnectWallet]);
 
   return (
     <WalletContext.Provider value={value}>
